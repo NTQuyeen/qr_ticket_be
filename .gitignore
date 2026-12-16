@@ -1,0 +1,52 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+### Environment & Logs ###
+.env
+.env.*
+*.log
+
+### Archives & Backups ###
+*.zip
+
+### AI / Upgrade Agent Runtime ###
+.github/modernize/
+
+### Unrelated local files ###
+devol_render/
+build_devol_recruitment_doc.py
+build_devol_recruitment_en.py
+deVOL_Kitchens_Application_Terms_and_Recruitment.docx
+deVOL_Kitchens_Dieu_khoan_va_Tuyen_dung.docx
+
