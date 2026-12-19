@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.access.AccessDeniedException;
 
@@ -163,6 +164,20 @@ public class GlobalExceptionHandler {
 
                 return ResponseEntity
                                 .status(ex.getStatusCode())
+                                .body(response);
+        }
+
+        @ExceptionHandler(MaxUploadSizeExceededException.class)
+        public ResponseEntity<Map<String, Object>> handleMaxUploadSize(
+                        MaxUploadSizeExceededException ex) {
+                Map<String, Object> response = new HashMap<>();
+
+                response.put("status", 400);
+                response.put("error", "Bad Request");
+                response.put("message", "File size exceeds the maximum allowed limit (5MB)");
+
+                return ResponseEntity
+                                .status(HttpStatus.BAD_REQUEST)
                                 .body(response);
         }
 

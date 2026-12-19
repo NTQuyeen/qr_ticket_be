@@ -89,6 +89,10 @@ public class SecurityConfig {
                                                                 "/api/events/**")
                                                 .permitAll()
 
+                                                // Public uploaded images
+                                                .requestMatchers(HttpMethod.GET, "/uploads/**")
+                                                .permitAll()
+
                                                 // Public categories: cho phép lấy danh mục, không cho sửa/xóa
                                                 .requestMatchers(HttpMethod.GET, "/api/categories/**").permitAll()
                                                 // Organizer APIs

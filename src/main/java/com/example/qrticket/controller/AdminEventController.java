@@ -31,4 +31,9 @@ public class AdminEventController {
                 adminEventService.getAllEvents()
         );
     }
+
+    @PatchMapping("/{id}/cancel")
+    public ResponseEntity<EventResponse> cancelEvent(@PathVariable Long id) {
+        return ResponseEntity.ok(adminEventService.cancelEvent(id));
+    }
 }

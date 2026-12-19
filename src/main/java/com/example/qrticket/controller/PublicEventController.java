@@ -7,6 +7,7 @@ import com.example.qrticket.entity.EventStatus;
 import com.example.qrticket.exception.EventNotFoundException;
 import com.example.qrticket.repository.EventRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
+import com.example.qrticket.service.PublicEventService;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,33 +22,31 @@ public class PublicEventController {
 
         private final EventRepository eventRepository;
         private final TicketTypeRepository ticketTypeRepository;
+        private final PublicEventService publicEventService;
 
         public PublicEventController(
                         EventRepository eventRepository,
-                        TicketTypeRepository ticketTypeRepository
-
-        ) {
+                        TicketTypeRepository ticketTypeRepository,
+                        PublicEventService publicEventService) {
                 this.eventRepository = eventRepository;
                 this.ticketTypeRepository = ticketTypeRepository;
+                this.publicEventService = publicEventService;
         }
 
         @GetMapping
         public ResponseEntity<List<EventResponse>> findPublishedEvents(
                         @RequestParam(required = false) String keyword,
-                        @RequestParam(required = false) Long categoryId) {
+                        @RequestParam(required = false) Long categoryId,
+                        @RequestParam(required = false) String timeFilter,
+                        @RequestParam(required = false) String priceType,
+                        @RequestParam(required = false) String sortBy) {
 
-                String normalizedKeyword = (keyword == null || keyword.isBlank())
-                                ? null
-                                : keyword.trim();
-
-                List<EventResponse> events = eventRepository
-                                .searchPublishedEvents(
-                                                EventStatus.PUBLISHED,
-                                                normalizedKeyword,
-                                                categoryId)
-                                .stream()
-                                .map(EventResponse::fromEntity)
-                                .toList();
+                List<EventResponse> events = publicEventService.searchPublishedEvents(
+                                keyword,
+                                categoryId,
+                                timeFilter,
+                                priceType,
+                                sortBy);
 
                 return ResponseEntity.ok(events);
         }

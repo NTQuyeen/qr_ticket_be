@@ -28,11 +28,29 @@ public interface TicketRepository extends JpaRepository<Ticket, Long> {
     @Query("""
             SELECT t
             FROM Ticket t
-            JOIN t.bookingItem bi
-            JOIN bi.booking b
+            JOIN FETCH t.bookingItem bi
+            JOIN FETCH bi.booking b
+            JOIN FETCH bi.ticketType tt
+            JOIN FETCH tt.event e
             WHERE b.user.id = :userId
+            ORDER BY t.createdAt DESC
             """)
-    List<Ticket> findByUserId(Long userId);
+    List<Ticket> findByUserId(@Param("userId") Long userId);
+
+    @Query("""
+            SELECT t
+            FROM Ticket t
+            JOIN FETCH t.bookingItem bi
+            JOIN FETCH bi.booking b
+            JOIN FETCH bi.ticketType tt
+            JOIN FETCH tt.event e
+            WHERE b.user.id = :userId
+              AND t.status = :status
+            ORDER BY t.createdAt DESC
+            """)
+    List<Ticket> findByUserIdAndStatus(
+            @Param("userId") Long userId,
+            @Param("status") TicketStatus status);
 
     @Query("""
             SELECT COUNT(t)
@@ -65,5 +83,22 @@ public interface TicketRepository extends JpaRepository<Ticket, Long> {
             """)
     Optional<Ticket> findByQrTokenForUpdate(
             @Param("qrToken") String qrToken);
+
+    @Query("""
+            SELECT t
+            FROM Ticket t
+            JOIN FETCH t.bookingItem bi
+            JOIN FETCH bi.booking b
+            JOIN FETCH bi.ticketType tt
+            WHERE tt.event.id = :eventId
+              AND t.status = :status
+            """)
+    List<Ticket> findByEventIdAndStatus(
+            @Param("eventId") Long eventId,
+            @Param("status") TicketStatus status);
+
+    boolean existsByBookingItemBookingIdAndStatus(
+            Long bookingId,
+            TicketStatus status);
 
 }

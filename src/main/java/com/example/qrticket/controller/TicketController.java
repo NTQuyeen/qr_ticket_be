@@ -22,10 +22,11 @@ public class TicketController {
 
     @GetMapping
     public ResponseEntity<List<TicketResponse>> findMyTickets(
+            @RequestParam(required = false) String status,
             Authentication authentication
     ) {
         return ResponseEntity.ok(
-                ticketService.findMyTickets(authentication.getName())
+                ticketService.findMyTickets(authentication.getName(), status)
         );
     }
 

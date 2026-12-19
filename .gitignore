@@ -35,7 +35,11 @@ build/
 ### Environment & Logs ###
 .env
 .env.*
+!.env.example
 *.log
+
+### Local Uploaded Files ###
+uploads/
 
 ### Archives & Backups ###
 *.zip

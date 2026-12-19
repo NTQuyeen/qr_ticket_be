@@ -30,16 +30,19 @@ public class EventService {
         private final EventCategoryRepository categoryRepository;
         private final TicketTypeRepository ticketTypeRepository;
         private final UserRepository userRepository;
+        private final EventCancellationService eventCancellationService;
 
         public EventService(
                         EventRepository eventRepository,
                         EventCategoryRepository categoryRepository,
                         TicketTypeRepository ticketTypeRepository,
-                        UserRepository userRepository) {
+                        UserRepository userRepository,
+                        EventCancellationService eventCancellationService) {
                 this.eventRepository = eventRepository;
                 this.categoryRepository = categoryRepository;
                 this.ticketTypeRepository = ticketTypeRepository;
                 this.userRepository = userRepository;
+                this.eventCancellationService = eventCancellationService;
         }
 
         /**
@@ -212,8 +215,9 @@ public class EventService {
         }
 
         /**
-         * Chỉ cho phép hủy sự kiện đang PUBLISHED.
+         * Cancel a PUBLISHED event and cascade-cancel its valid tickets & bookings.
          */
+        @Transactional
         public Event cancel(
                         Long eventId,
                         String organizerEmail) {
@@ -221,15 +225,7 @@ public class EventService {
                                 eventId,
                                 organizerEmail);
 
-                if (event.getStatus() != EventStatus.PUBLISHED) {
-                        throw new IllegalStateException(
-                                        "Only PUBLISHED events can be cancelled");
-                }
-
-                event.setStatus(EventStatus.CANCELLED);
-                event.setUpdatedAt(LocalDateTime.now());
-
-                return eventRepository.save(event);
+                return eventCancellationService.cancelPublishedEvent(event);
         }
 
         /**
