@@ -5,6 +5,7 @@ import com.example.qrticket.dto.booking.BookingItemRequest;
 import com.example.qrticket.dto.booking.BookingItemResponse;
 import com.example.qrticket.dto.booking.BookingRequest;
 import com.example.qrticket.dto.booking.BookingResponse;
+import com.example.qrticket.dto.payment.PaymentResponse;
 import com.example.qrticket.entity.Booking;
 import com.example.qrticket.entity.BookingItem;
 import com.example.qrticket.entity.BookingStatus;
@@ -17,10 +18,13 @@ import com.example.qrticket.entity.User;
 import com.example.qrticket.exception.TicketTypeNotFoundException;
 import com.example.qrticket.repository.BookingItemRepository;
 import com.example.qrticket.repository.BookingRepository;
+import com.example.qrticket.repository.PaymentRepository;
 import com.example.qrticket.repository.TicketRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
 import com.example.qrticket.repository.UserRepository;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,18 +49,25 @@ public class BookingService {
         private final TicketTypeRepository ticketTypeRepository;
         private final TicketRepository ticketRepository;
         private final UserRepository userRepository;
+        private final PaymentRepository paymentRepository;
+        private final long pendingTimeoutMinutes;
 
+        @Autowired
         public BookingService(
                         BookingRepository bookingRepository,
                         BookingItemRepository bookingItemRepository,
                         TicketTypeRepository ticketTypeRepository,
                         TicketRepository ticketRepository,
-                        UserRepository userRepository) {
+                        UserRepository userRepository,
+                        PaymentRepository paymentRepository,
+                        @Value("${app.booking.pending-timeout-minutes:10}") long pendingTimeoutMinutes) {
                 this.bookingRepository = bookingRepository;
                 this.bookingItemRepository = bookingItemRepository;
                 this.ticketTypeRepository = ticketTypeRepository;
                 this.ticketRepository = ticketRepository;
                 this.userRepository = userRepository;
+                this.paymentRepository = paymentRepository;
+                this.pendingTimeoutMinutes = pendingTimeoutMinutes > 0 ? pendingTimeoutMinutes : 10L;
         }
 
         /**
@@ -195,11 +206,11 @@ public class BookingService {
                         }
                 }
 
-                // 5. Tạo booking sau khi toàn bộ dữ liệu đã hợp lệ
+                // 5. Create booking (start PENDING; free bookings confirm immediately below)
                 Booking booking = new Booking();
                 booking.setUser(user);
                 booking.setBookingCode(generateBookingCode());
-                booking.setStatus(BookingStatus.CONFIRMED);
+                booking.setStatus(BookingStatus.PENDING);
                 booking.setTotalAmount(BigDecimal.ZERO);
                 booking.setBookedAt(now);
                 booking.setUpdatedAt(now);
@@ -207,8 +218,9 @@ public class BookingService {
                 booking = bookingRepository.save(booking);
 
                 BigDecimal totalAmount = BigDecimal.ZERO;
+                List<BookingItem> createdItems = new ArrayList<>();
 
-                // 6. Tạo booking item, cập nhật kho vé và sinh ticket
+                // 6. Create booking items and reserve ticket inventory
                 for (BookingItemRequest item : request.getItems()) {
                         TicketType ticketType = ticketTypes.get(item.getTicketTypeId());
 
@@ -227,6 +239,7 @@ public class BookingService {
                         bookingItem.setSubtotal(subtotal);
 
                         bookingItem = bookingItemRepository.save(bookingItem);
+                        createdItems.add(bookingItem);
 
                         totalAmount = totalAmount.add(subtotal);
 
@@ -235,23 +248,22 @@ public class BookingService {
                         ticketType.setUpdatedAt(now);
 
                         ticketTypeRepository.save(ticketType);
-
-                        for (int i = 0; i < requestedQuantity; i++) {
-                                Ticket ticket = new Ticket();
-
-                                ticket.setBookingItem(bookingItem);
-                                ticket.setTicketCode(generateTicketCode());
-                                ticket.setQrToken(UUID.randomUUID().toString());
-                                ticket.setStatus(TicketStatus.VALID);
-                                ticket.setCreatedAt(now);
-
-                                ticketRepository.save(ticket);
-                        }
                 }
 
                 booking.setTotalAmount(totalAmount);
-                booking.setUpdatedAt(LocalDateTime.now());
 
+                if (totalAmount.compareTo(BigDecimal.ZERO) == 0) {
+                        // Free booking confirms immediately and generates QR tickets
+                        booking.setStatus(BookingStatus.CONFIRMED);
+                        booking.setExpiresAt(null);
+                        generateTicketsForItems(createdItems, now);
+                } else {
+                        // Paid booking holds inventory in PENDING until VNPay completes
+                        booking.setStatus(BookingStatus.PENDING);
+                        booking.setExpiresAt(now.plusMinutes(pendingTimeoutMinutes));
+                }
+
+                booking.setUpdatedAt(LocalDateTime.now());
                 bookingRepository.save(booking);
 
                 return buildResponse(booking);
@@ -297,9 +309,65 @@ public class BookingService {
         }
 
         /**
+         * Generate QR tickets for all items of a booking (used for free bookings and after payment).
+         */
+        public void generateTicketsForBooking(Booking booking, LocalDateTime now) {
+                List<BookingItem> items = bookingItemRepository.findByBookingId(booking.getId());
+                generateTicketsForItems(items, now);
+        }
+
+        private void generateTicketsForItems(List<BookingItem> items, LocalDateTime now) {
+                for (BookingItem bookingItem : items) {
+                        for (int i = 0; i < bookingItem.getQuantity(); i++) {
+                                Ticket ticket = new Ticket();
+                                ticket.setBookingItem(bookingItem);
+                                ticket.setTicketCode(generateTicketCode());
+                                ticket.setQrToken(UUID.randomUUID().toString());
+                                ticket.setStatus(TicketStatus.VALID);
+                                ticket.setCreatedAt(now);
+                                ticketRepository.save(ticket);
+                        }
+                }
+        }
+
+        /**
+         * Restore reserved TicketType soldQuantity for a PENDING booking that is cancelled or expired.
+         */
+        public void releaseBookingInventory(Booking booking, LocalDateTime now) {
+                List<BookingItem> items = bookingItemRepository.findByBookingId(booking.getId());
+                if (items == null || items.isEmpty()) {
+                        return;
+                }
+
+                List<Long> ticketTypeIds = items.stream()
+                                .map(item -> item.getTicketType().getId())
+                                .distinct()
+                                .sorted(Comparator.naturalOrder())
+                                .toList();
+
+                Map<Long, TicketType> lockedTicketTypes = new HashMap<>();
+                for (Long ticketTypeId : ticketTypeIds) {
+                        ticketTypeRepository.findByIdForUpdate(ticketTypeId)
+                                        .ifPresent(tt -> lockedTicketTypes.put(ticketTypeId, tt));
+                }
+
+                for (BookingItem item : items) {
+                        TicketType ticketType = lockedTicketTypes.get(item.getTicketType().getId());
+                        if (ticketType != null) {
+                                int currentSold = ticketType.getSoldQuantity() != null
+                                                ? ticketType.getSoldQuantity()
+                                                : 0;
+                                ticketType.setSoldQuantity(Math.max(0, currentSold - item.getQuantity()));
+                                ticketType.setUpdatedAt(now);
+                                ticketTypeRepository.save(ticketType);
+                        }
+                }
+        }
+
+        /**
          * Chuyển Booking entity thành response.
          */
-        private BookingResponse buildResponse(Booking booking) {
+        public BookingResponse buildResponse(Booking booking) {
                 List<BookingItemResponse> itemResponses = new ArrayList<>();
 
                 List<BookingItem> items = bookingItemRepository.findByBookingId(
@@ -315,7 +383,12 @@ public class BookingService {
                                                         tickets));
                 }
 
-                return new BookingResponse(booking, itemResponses);
+                PaymentResponse latestPayment = paymentRepository
+                                .findTopByBookingIdOrderByCreatedAtDesc(booking.getId())
+                                .map(PaymentResponse::fromEntity)
+                                .orElse(null);
+
+                return new BookingResponse(booking, itemResponses, latestPayment);
         }
 
         private String generateBookingCode() {

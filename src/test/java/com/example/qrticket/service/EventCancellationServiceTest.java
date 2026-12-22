@@ -1,8 +1,10 @@
 package com.example.qrticket.service;
 
 import com.example.qrticket.entity.*;
+import com.example.qrticket.repository.BookingItemRepository;
 import com.example.qrticket.repository.BookingRepository;
 import com.example.qrticket.repository.EventRepository;
+import com.example.qrticket.repository.PaymentRepository;
 import com.example.qrticket.repository.TicketRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +34,12 @@ class EventCancellationServiceTest {
 
     @Mock
     private BookingRepository bookingRepository;
+
+    @Mock
+    private BookingItemRepository bookingItemRepository;
+
+    @Mock
+    private PaymentRepository paymentRepository;
 
     @InjectMocks
     private EventCancellationService eventCancellationService;
@@ -123,12 +131,52 @@ class EventCancellationServiceTest {
         when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
         when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
                 .thenReturn(List.of());
+        when(bookingRepository.findPendingBookingsByEventId(10L, BookingStatus.PENDING))
+                .thenReturn(List.of());
 
         Event result = eventCancellationService.cancelPublishedEvent(publishedEvent);
 
         assertEquals(EventStatus.CANCELLED, result.getStatus());
         verify(ticketRepository, never()).saveAll(any());
-        verifyNoInteractions(ticketTypeRepository, bookingRepository);
+        verifyNoInteractions(ticketTypeRepository);
+    }
+
+    @Test
+    void cancelPublishedEvent_alsoCancelsPendingBookingsAndRestoresInventory() {
+        Booking pendingBooking = new Booking();
+        pendingBooking.setId(31L);
+        pendingBooking.setStatus(BookingStatus.PENDING);
+
+        BookingItem pendingItem = new BookingItem();
+        pendingItem.setId(41L);
+        pendingItem.setBooking(pendingBooking);
+        pendingItem.setTicketType(ticketType);
+        pendingItem.setQuantity(2);
+
+        Payment pendingPayment = new Payment();
+        pendingPayment.setId(61L);
+        pendingPayment.setBooking(pendingBooking);
+        pendingPayment.setStatus(PaymentStatus.PENDING);
+
+        when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
+                .thenReturn(List.of());
+        when(bookingRepository.findPendingBookingsByEventId(10L, BookingStatus.PENDING))
+                .thenReturn(List.of(pendingBooking));
+        when(bookingItemRepository.findByBookingId(31L))
+                .thenReturn(List.of(pendingItem));
+        when(paymentRepository.findByBookingIdAndStatus(31L, PaymentStatus.PENDING))
+                .thenReturn(List.of(pendingPayment));
+        when(ticketTypeRepository.findByEventId(10L)).thenReturn(List.of(ticketType));
+
+        Event result = eventCancellationService.cancelPublishedEvent(publishedEvent);
+
+        assertEquals(EventStatus.CANCELLED, result.getStatus());
+        assertEquals(BookingStatus.CANCELLED, pendingBooking.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, pendingPayment.getStatus());
+        assertEquals(0, ticketType.getSoldQuantity());
+        verify(bookingRepository).save(pendingBooking);
+        verify(ticketTypeRepository).save(ticketType);
     }
 
     @Test

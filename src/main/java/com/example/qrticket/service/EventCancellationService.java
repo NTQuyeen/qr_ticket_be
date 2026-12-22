@@ -1,8 +1,10 @@
 package com.example.qrticket.service;
 
 import com.example.qrticket.entity.*;
+import com.example.qrticket.repository.BookingItemRepository;
 import com.example.qrticket.repository.BookingRepository;
 import com.example.qrticket.repository.EventRepository;
+import com.example.qrticket.repository.PaymentRepository;
 import com.example.qrticket.repository.TicketRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
 import org.springframework.stereotype.Service;
@@ -21,16 +23,22 @@ public class EventCancellationService {
     private final TicketRepository ticketRepository;
     private final TicketTypeRepository ticketTypeRepository;
     private final BookingRepository bookingRepository;
+    private final BookingItemRepository bookingItemRepository;
+    private final PaymentRepository paymentRepository;
 
     public EventCancellationService(
             EventRepository eventRepository,
             TicketRepository ticketRepository,
             TicketTypeRepository ticketTypeRepository,
-            BookingRepository bookingRepository) {
+            BookingRepository bookingRepository,
+            BookingItemRepository bookingItemRepository,
+            PaymentRepository paymentRepository) {
         this.eventRepository = eventRepository;
         this.ticketRepository = ticketRepository;
         this.ticketTypeRepository = ticketTypeRepository;
         this.bookingRepository = bookingRepository;
+        this.bookingItemRepository = bookingItemRepository;
+        this.paymentRepository = paymentRepository;
     }
 
     @Transactional
@@ -45,48 +53,81 @@ public class EventCancellationService {
         event.setUpdatedAt(now);
         Event savedEvent = eventRepository.save(event);
 
-        // Cancel all remaining VALID tickets belonging to this event
+        Map<Long, Integer> releasedCountByTicketType = new HashMap<>();
+        Map<Long, Booking> affectedConfirmedBookings = new LinkedHashMap<>();
+
+        // 1. Cancel all remaining VALID tickets belonging to this event
         List<Ticket> validTickets = ticketRepository.findByEventIdAndStatus(
                 event.getId(),
                 TicketStatus.VALID);
 
-        if (validTickets.isEmpty()) {
-            return savedEvent;
+        if (!validTickets.isEmpty()) {
+            for (Ticket ticket : validTickets) {
+                ticket.setStatus(TicketStatus.CANCELLED);
+
+                BookingItem item = ticket.getBookingItem();
+                if (item != null) {
+                    if (item.getTicketType() != null && item.getTicketType().getId() != null) {
+                        releasedCountByTicketType.merge(item.getTicketType().getId(), 1, Integer::sum);
+                    }
+                    if (item.getBooking() != null && item.getBooking().getId() != null) {
+                        affectedConfirmedBookings.putIfAbsent(item.getBooking().getId(), item.getBooking());
+                    }
+                }
+            }
+            ticketRepository.saveAll(validTickets);
         }
 
-        Map<Long, Integer> cancelledCountByTicketType = new HashMap<>();
-        Map<Long, Booking> affectedBookings = new LinkedHashMap<>();
+        // 2. Also cancel any PENDING bookings (reserved inventory without tickets yet)
+        List<Booking> pendingBookings = bookingRepository.findPendingBookingsByEventId(
+                event.getId(),
+                BookingStatus.PENDING);
 
-        for (Ticket ticket : validTickets) {
-            ticket.setStatus(TicketStatus.CANCELLED);
-
-            BookingItem item = ticket.getBookingItem();
-            if (item != null) {
+        for (Booking pendingBooking : pendingBookings) {
+            List<BookingItem> items = bookingItemRepository.findByBookingId(pendingBooking.getId());
+            for (BookingItem item : items) {
                 if (item.getTicketType() != null && item.getTicketType().getId() != null) {
-                    cancelledCountByTicketType.merge(item.getTicketType().getId(), 1, Integer::sum);
+                    releasedCountByTicketType.merge(
+                            item.getTicketType().getId(),
+                            item.getQuantity(),
+                            Integer::sum);
                 }
-                if (item.getBooking() != null && item.getBooking().getId() != null) {
-                    affectedBookings.putIfAbsent(item.getBooking().getId(), item.getBooking());
+            }
+
+            List<Payment> pendingPayments = paymentRepository.findByBookingIdAndStatus(
+                    pendingBooking.getId(),
+                    PaymentStatus.PENDING);
+            for (Payment payment : pendingPayments) {
+                payment.setStatus(PaymentStatus.CANCELLED);
+                payment.setFailureReason("Event was cancelled");
+                payment.setUpdatedAt(now);
+            }
+            if (!pendingPayments.isEmpty()) {
+                paymentRepository.saveAll(pendingPayments);
+            }
+
+            pendingBooking.setStatus(BookingStatus.CANCELLED);
+            pendingBooking.setExpiresAt(null);
+            pendingBooking.setUpdatedAt(now);
+            bookingRepository.save(pendingBooking);
+        }
+
+        // 3. Restore soldQuantity for all affected ticket types
+        if (!releasedCountByTicketType.isEmpty()) {
+            List<TicketType> ticketTypes = ticketTypeRepository.findByEventId(event.getId());
+            for (TicketType ticketType : ticketTypes) {
+                int releasedCount = releasedCountByTicketType.getOrDefault(ticketType.getId(), 0);
+                if (releasedCount > 0) {
+                    int currentSold = ticketType.getSoldQuantity() != null ? ticketType.getSoldQuantity() : 0;
+                    ticketType.setSoldQuantity(Math.max(0, currentSold - releasedCount));
+                    ticketType.setUpdatedAt(now);
+                    ticketTypeRepository.save(ticketType);
                 }
             }
         }
 
-        ticketRepository.saveAll(validTickets);
-
-        // Restore soldQuantity for affected ticket types
-        List<TicketType> ticketTypes = ticketTypeRepository.findByEventId(event.getId());
-        for (TicketType ticketType : ticketTypes) {
-            int cancelledCount = cancelledCountByTicketType.getOrDefault(ticketType.getId(), 0);
-            if (cancelledCount > 0) {
-                int currentSold = ticketType.getSoldQuantity() != null ? ticketType.getSoldQuantity() : 0;
-                ticketType.setSoldQuantity(Math.max(0, currentSold - cancelledCount));
-                ticketType.setUpdatedAt(now);
-                ticketTypeRepository.save(ticketType);
-            }
-        }
-
-        // Cancel affected bookings that have no USED tickets
-        for (Booking booking : affectedBookings.values()) {
+        // 4. Cancel affected CONFIRMED bookings that have no USED tickets
+        for (Booking booking : affectedConfirmedBookings.values()) {
             if (booking.getStatus() == BookingStatus.CANCELLED) {
                 continue;
             }
