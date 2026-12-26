@@ -2,6 +2,7 @@ package com.example.qrticket.service;
 
 import com.example.qrticket.dto.category.CategoryRequest;
 import com.example.qrticket.entity.EventCategory;
+import com.example.qrticket.exception.CategoryNotFoundException;
 import com.example.qrticket.exception.DuplicateCategoryException;
 import com.example.qrticket.repository.EventCategoryRepository;
 import org.springframework.stereotype.Service;
@@ -44,7 +45,7 @@ public class CategoryService {
     public EventCategory findById(Long id) {
         return categoryRepository.findById(id)
                 .orElseThrow(() ->
-                        new RuntimeException(
+                        new CategoryNotFoundException(
                                 "Category not found with id: " + id
                         )
                 );

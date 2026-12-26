@@ -11,9 +11,9 @@ import com.example.qrticket.exception.TicketTypeNotFoundException;
 import com.example.qrticket.repository.EventRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
 import com.example.qrticket.repository.UserRepository;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -143,6 +143,15 @@ public class TicketTypeService {
                                         "Quantity cannot be less than sold quantity");
                 }
 
+                if (!ticketType.getName().equalsIgnoreCase(request.getName())
+                                && ticketTypeRepository
+                                                .findByEventIdAndName(eventId, request.getName())
+                                                .stream()
+                                                .anyMatch(other -> !other.getId().equals(ticketTypeId))) {
+                        throw new IllegalArgumentException(
+                                        "Ticket type with this name already exists for this event");
+                }
+
                 ticketType.setName(request.getName());
                 ticketType.setDescription(request.getDescription());
 
@@ -179,10 +188,14 @@ public class TicketTypeService {
         private User getOrganizer(String email) {
 
                 User user = userRepository.findByEmail(email)
-                                .orElseThrow(() -> new RuntimeException("User not found"));
+                                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+                if (!user.isActive()) {
+                        throw new AccessDeniedException("Your account is inactive");
+                }
 
                 if (user.getRole() != Role.ORGANIZER) {
-                        throw new RuntimeException(
+                        throw new AccessDeniedException(
                                         "Only ORGANIZER can manage ticket types");
                 }
 
@@ -203,7 +216,7 @@ public class TicketTypeService {
                 if (!event.getOrganizer().getId()
                                 .equals(organizer.getId())) {
 
-                        throw new RuntimeException(
+                        throw new AccessDeniedException(
                                         "You do not have permission to manage this event");
                 }
         }

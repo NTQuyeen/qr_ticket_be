@@ -3,10 +3,12 @@ package com.example.qrticket.service;
 import com.example.qrticket.dto.event.OrganizerEventStatisticsResponse;
 import com.example.qrticket.entity.Event;
 import com.example.qrticket.entity.TicketStatus;
+import com.example.qrticket.exception.EventNotFoundException;
 import com.example.qrticket.repository.EventRepository;
 import com.example.qrticket.repository.TicketRepository;
 import com.example.qrticket.repository.TicketTypeRepository;
 import com.example.qrticket.repository.UserRepository;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,13 +39,15 @@ public class OrganizerEventStatisticsService {
     ) {
         var organizer = userRepository.findByEmail(organizerEmail)
                 .orElseThrow(() ->
-                        new RuntimeException("Organizer not found"));
+                        new IllegalArgumentException("Organizer not found"));
 
-        Event event = eventRepository
-                .findByIdAndOrganizerId(eventId, organizer.getId())
+        Event event = eventRepository.findById(eventId)
                 .orElseThrow(() ->
-                        new RuntimeException(
-                                "Event not found or access denied"));
+                        new EventNotFoundException("Event not found with id: " + eventId));
+
+        if (!event.getOrganizer().getId().equals(organizer.getId())) {
+            throw new AccessDeniedException("You do not have permission to view statistics for this event");
+        }
 
         long totalTickets =
                 ticketTypeRepository.countTotalCapacityByEventId(eventId);

@@ -7,6 +7,7 @@ import com.example.qrticket.entity.User;
 import com.example.qrticket.exception.DuplicateEmailException;
 import com.example.qrticket.exception.InvalidCredentialsException;
 import com.example.qrticket.repository.UserRepository;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -55,14 +56,17 @@ public class AuthService {
                 User user = userRepository.findByEmail(request.getEmail())
                                 .orElseThrow(() -> new InvalidCredentialsException(
                                                 "Invalid email or password"));
-                if (!user.isActive()) {
-                        throw new RuntimeException("User account is inactive");
-                }
+
+                // Verify password BEFORE checking active status to prevent account-status enumeration
                 if (!passwordEncoder.matches(
                                 request.getPassword(),
                                 user.getPassword())) {
                         throw new InvalidCredentialsException(
                                         "Invalid email or password");
+                }
+
+                if (!user.isActive()) {
+                        throw new DisabledException("User account is inactive");
                 }
 
                 return user;
