@@ -77,9 +77,16 @@ class PaymentServiceTest {
     }
 
     @Test
-    void createVnpayUrl_createsPendingPaymentAndReturnsSignedUrl() {
+    void createVnpayUrl_createsPendingPaymentAndSupersedesOlderPendingPayments() {
+        Payment oldPending = new Payment();
+        oldPending.setId(88L);
+        oldPending.setBooking(pendingBooking);
+        oldPending.setStatus(PaymentStatus.PENDING);
+
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
         when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByBookingIdAndStatus(45L, PaymentStatus.PENDING))
+                .thenReturn(List.of(oldPending));
         when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> {
             Payment p = inv.getArgument(0);
             if (p.getId() == null) p.setId(99L);
@@ -93,9 +100,25 @@ class PaymentServiceTest {
 
         assertEquals(99L, response.getPaymentId());
         assertEquals(45L, response.getBookingId());
+        assertEquals(PaymentStatus.CANCELLED, oldPending.getStatus());
         assertTrue(response.getPaymentUrl().contains("sandbox.vnpayment.vn"));
         assertEquals("http://10.0.2.2:8080/api/payments/vnpay/return", response.getReturnUrl());
+        verify(paymentRepository).saveAll(List.of(oldPending));
         verify(paymentRepository).save(any(Payment.class));
+    }
+
+    @Test
+    void createVnpayUrl_whenGatewayUrlFails_doesNotPersistOrphanPayment() {
+        when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
+        when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(vnpayService.createPaymentUrl(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("VNPay not configured"));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> paymentService.createVnpayUrl("buyer@example.com", 45L, "127.0.0.1"));
+
+        verify(paymentRepository, never()).save(any(Payment.class));
     }
 
     @Test
@@ -115,7 +138,7 @@ class PaymentServiceTest {
     }
 
     @Test
-    void verifyVnpayReturn_validSuccessCode00_confirmsBookingAndGeneratesTickets() {
+    void verifyVnpayReturn_validSuccessCode00_locksBookingThenPaymentAndConfirms() {
         Payment payment = new Payment();
         payment.setId(99L);
         payment.setBooking(pendingBooking);
@@ -133,8 +156,11 @@ class PaymentServiceTest {
 
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
         when(vnpayService.verifySignature(params)).thenReturn(true);
-        when(paymentRepository.findByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
         when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByBookingIdAndStatus(45L, PaymentStatus.PENDING)).thenReturn(List.of());
         when(vnpayService.describeResponseCode("00")).thenReturn("Thanh toán VNPay thành công.");
         when(bookingService.buildResponse(pendingBooking)).thenReturn(new BookingResponse(pendingBooking, List.of()));
 
@@ -170,8 +196,10 @@ class PaymentServiceTest {
 
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
         when(vnpayService.verifySignature(params)).thenReturn(true);
-        when(paymentRepository.findByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
         when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
         when(vnpayService.describeResponseCode("00")).thenReturn("Thanh toán VNPay thành công.");
         when(bookingService.buildResponse(pendingBooking)).thenReturn(new BookingResponse(pendingBooking, List.of()));
 
@@ -179,6 +207,81 @@ class PaymentServiceTest {
 
         assertTrue(response.isSuccess());
         verify(bookingService, never()).generateTicketsForBooking(any(), any());
+    }
+
+    @Test
+    void verifyVnpayReturn_lateSuccessAfterBookingExpired_marksRefundPendingAndPreservesGatewayProof() {
+        pendingBooking.setStatus(BookingStatus.CANCELLED);
+
+        Payment payment = new Payment();
+        payment.setId(99L);
+        payment.setBooking(pendingBooking);
+        payment.setAmount(new BigDecimal("500000"));
+        payment.setStatus(PaymentStatus.EXPIRED);
+        payment.setTransactionCode("VNP45TXN1");
+
+        Map<String, String> params = Map.of(
+                "vnp_TxnRef", "VNP45TXN1",
+                "vnp_Amount", "50000000",
+                "vnp_ResponseCode", "00",
+                "vnp_TransactionStatus", "00",
+                "vnp_TransactionNo", "14999888",
+                "vnp_SecureHash", "validhash");
+
+        when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
+        when(vnpayService.verifySignature(params)).thenReturn(true);
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
+        when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(vnpayService.describeResponseCode("00")).thenReturn("Thanh toán VNPay thành công.");
+        when(bookingService.buildResponse(pendingBooking)).thenReturn(new BookingResponse(pendingBooking, List.of()));
+
+        VnpayVerifyResponse response = paymentService.verifyVnpayReturn("buyer@example.com", params);
+
+        assertFalse(response.isSuccess());
+        assertEquals(PaymentStatus.REFUND_PENDING, payment.getStatus());
+        assertEquals("14999888", payment.getGatewayTransactionNo());
+        assertEquals("00", payment.getGatewayResponseCode());
+        verify(paymentRepository).save(payment);
+        verify(bookingService, never()).generateTicketsForBooking(any(), any());
+    }
+
+    @Test
+    void processVnpayIpn_validatesSignatureAmountAndConfirmsIdempotently() {
+        Map<String, String> badSigParams = Map.of("vnp_TxnRef", "VNP45TXN1");
+        when(vnpayService.verifySignature(badSigParams)).thenReturn(false);
+        assertEquals("97", paymentService.processVnpayIpn(badSigParams).get("RspCode"));
+
+        Payment payment = new Payment();
+        payment.setId(99L);
+        payment.setBooking(pendingBooking);
+        payment.setAmount(new BigDecimal("500000"));
+        payment.setStatus(PaymentStatus.PENDING);
+        payment.setTransactionCode("VNP45TXN1");
+
+        Map<String, String> okParams = Map.of(
+                "vnp_TxnRef", "VNP45TXN1",
+                "vnp_Amount", "50000000",
+                "vnp_ResponseCode", "00",
+                "vnp_TransactionStatus", "00",
+                "vnp_TransactionNo", "14555666",
+                "vnp_SecureHash", "validhash");
+
+        when(vnpayService.verifySignature(okParams)).thenReturn(true);
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
+        when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(paymentRepository.findByBookingIdAndStatus(45L, PaymentStatus.PENDING)).thenReturn(List.of());
+        when(vnpayService.describeResponseCode("00")).thenReturn("Thanh toán VNPay thành công.");
+
+        Map<String, String> firstIpn = paymentService.processVnpayIpn(okParams);
+        assertEquals("00", firstIpn.get("RspCode"));
+        assertEquals(PaymentStatus.PAID, payment.getStatus());
+
+        Map<String, String> secondIpn = paymentService.processVnpayIpn(okParams);
+        assertEquals("02", secondIpn.get("RspCode"));
     }
 
     @Test
@@ -211,8 +314,10 @@ class PaymentServiceTest {
 
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
         when(vnpayService.verifySignature(params)).thenReturn(true);
-        when(paymentRepository.findByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
         when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
 
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
@@ -238,8 +343,10 @@ class PaymentServiceTest {
 
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(participant));
         when(vnpayService.verifySignature(params)).thenReturn(true);
-        when(paymentRepository.findByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(payment));
+        when(vnpayService.matchesTmnCode(null)).thenReturn(true);
+        when(paymentRepository.findBookingIdByTransactionCode("VNP45TXN1")).thenReturn(Optional.of(45L));
         when(bookingRepository.findByIdForUpdate(45L)).thenReturn(Optional.of(pendingBooking));
+        when(paymentRepository.findByTransactionCodeForUpdate("VNP45TXN1")).thenReturn(Optional.of(payment));
         when(vnpayService.describeResponseCode("24")).thenReturn("Khách hàng đã hủy giao dịch thanh toán.");
         when(bookingService.buildResponse(pendingBooking)).thenReturn(new BookingResponse(pendingBooking, List.of()));
 

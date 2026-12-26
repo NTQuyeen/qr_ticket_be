@@ -6,6 +6,8 @@ import com.example.qrticket.dto.payment.VnpayVerifyResponse;
 import com.example.qrticket.service.PaymentService;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -17,6 +19,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/payments")
 public class PaymentController {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentController.class);
 
     private final PaymentService paymentService;
 
@@ -64,17 +68,29 @@ public class PaymentController {
                     """.formatted(title, color, title, escapeHtml(result.getMessage()));
             return ResponseEntity.ok(html);
         } catch (Exception ex) {
+            log.warn("VNPay browser return verification failed: {}", ex.getMessage());
             String html = """
                     <!DOCTYPE html>
                     <html lang="vi">
                     <head><meta charset="UTF-8"><title>Lỗi xác thực thanh toán</title></head>
                     <body style="font-family:sans-serif;text-align:center;padding:48px;">
                       <h2 style="color:#dc2626;">Không thể xác thực giao dịch VNPay</h2>
-                      <p>%s</p>
+                      <p>Vui lòng quay lại ứng dụng QR Ticket để kiểm tra trạng thái đơn đặt vé.</p>
                     </body>
                     </html>
-                    """.formatted(escapeHtml(ex.getMessage()));
+                    """;
             return ResponseEntity.badRequest().body(html);
+        }
+    }
+
+    @GetMapping("/vnpay/ipn")
+    public ResponseEntity<Map<String, String>> handleVnpayIpn(
+            @RequestParam Map<String, String> params) {
+        try {
+            return ResponseEntity.ok(paymentService.processVnpayIpn(params));
+        } catch (Exception ex) {
+            log.error("Unhandled error while processing VNPay IPN", ex);
+            return ResponseEntity.ok(Map.of("RspCode", "99", "Message", "Unknown error"));
         }
     }
 

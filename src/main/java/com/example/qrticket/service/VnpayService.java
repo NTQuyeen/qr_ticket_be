@@ -31,6 +31,17 @@ public class VnpayService {
         return properties.getReturnUrl();
     }
 
+    public boolean matchesTmnCode(String receivedTmnCode) {
+        if (receivedTmnCode == null || receivedTmnCode.isBlank()) {
+            return true;
+        }
+        String configured = properties.getTmnCode();
+        if (configured == null || configured.isBlank()) {
+            return false;
+        }
+        return configured.trim().equals(receivedTmnCode.trim());
+    }
+
     public String createPaymentUrl(
             String txnRef,
             BigDecimal amount,
@@ -107,6 +118,7 @@ public class VnpayService {
             String key = entry.getKey();
             String value = entry.getValue();
             if (key == null
+                    || !key.startsWith("vnp_")
                     || "vnp_SecureHash".equals(key)
                     || "vnp_SecureHashType".equals(key)
                     || value == null

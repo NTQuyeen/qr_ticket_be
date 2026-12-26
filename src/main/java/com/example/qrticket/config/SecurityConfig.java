@@ -103,8 +103,10 @@ public class SecurityConfig {
                                                 .requestMatchers("/api/admin/**")
                                                 .hasRole("ADMIN")
 
-                                                // Public VNPay browser return page (signature verified in PaymentService)
-                                                .requestMatchers(HttpMethod.GET, "/api/payments/vnpay/return")
+                                                // Public VNPay browser return & server-to-server IPN (signature verified in PaymentService)
+                                                .requestMatchers(HttpMethod.GET,
+                                                                "/api/payments/vnpay/return",
+                                                                "/api/payments/vnpay/ipn")
                                                 .permitAll()
 
                                                 // Booking, Ticket, Favorite & Payment APIs: participant only
