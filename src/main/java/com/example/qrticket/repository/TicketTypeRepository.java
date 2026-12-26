@@ -25,6 +25,11 @@ public interface TicketTypeRepository
         Optional<TicketType> findByIdForUpdate(
                         @Param("id") Long id);
 
+        @Lock(LockModeType.PESSIMISTIC_WRITE)
+        @Query("SELECT t FROM TicketType t WHERE t.event.id = :eventId ORDER BY t.id ASC")
+        List<TicketType> findByEventIdOrderByIdAscForUpdate(
+                        @Param("eventId") Long eventId);
+
         @Query("""
                         SELECT COALESCE(SUM(tt.quantity), 0)
                         FROM TicketType tt

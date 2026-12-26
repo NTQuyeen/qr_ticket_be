@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -87,13 +88,24 @@ class EventCancellationServiceTest {
     }
 
     @Test
-    void cancelPublishedEvent_cascadesTicketsBookingsAndSoldQuantity() {
+    void cancelPublishedEvent_cascadesTicketsBookingsPaymentsAndSoldQuantityWithLocks() {
+        Payment paidPayment = new Payment();
+        paidPayment.setId(70L);
+        paidPayment.setBooking(booking);
+        paidPayment.setStatus(PaymentStatus.PAID);
+
+        when(eventRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(publishedEvent));
         when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(bookingRepository.findPendingBookingsByEventId(10L, BookingStatus.PENDING))
+                .thenReturn(List.of());
         when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
                 .thenReturn(List.of(validTicket1, validTicket2));
-        when(ticketTypeRepository.findByEventId(10L)).thenReturn(List.of(ticketType));
+        when(bookingRepository.findByIdForUpdate(30L)).thenReturn(Optional.of(booking));
+        when(ticketTypeRepository.findByEventIdOrderByIdAscForUpdate(10L)).thenReturn(List.of(ticketType));
         when(ticketRepository.existsByBookingItemBookingIdAndStatus(30L, TicketStatus.USED))
                 .thenReturn(false);
+        when(paymentRepository.findByBookingIdAndStatus(30L, PaymentStatus.PAID))
+                .thenReturn(List.of(paidPayment));
 
         Event result = eventCancellationService.cancelPublishedEvent(publishedEvent);
 
@@ -102,18 +114,27 @@ class EventCancellationServiceTest {
         assertEquals(TicketStatus.CANCELLED, validTicket2.getStatus());
         assertEquals(0, ticketType.getSoldQuantity());
         assertEquals(BookingStatus.CANCELLED, booking.getStatus());
+        assertEquals(PaymentStatus.REFUND_PENDING, paidPayment.getStatus());
 
+        verify(eventRepository).findByIdForUpdate(10L);
+        verify(bookingRepository).findByIdForUpdate(30L);
+        verify(ticketTypeRepository).findByEventIdOrderByIdAscForUpdate(10L);
         verify(ticketRepository).saveAll(List.of(validTicket1, validTicket2));
         verify(ticketTypeRepository).save(ticketType);
         verify(bookingRepository).save(booking);
+        verify(paymentRepository).saveAll(List.of(paidPayment));
     }
 
     @Test
     void cancelPublishedEvent_preservesBookingWhenItHasUsedTicket() {
+        when(eventRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(publishedEvent));
         when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(bookingRepository.findPendingBookingsByEventId(10L, BookingStatus.PENDING))
+                .thenReturn(List.of());
         when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
                 .thenReturn(List.of(validTicket1));
-        when(ticketTypeRepository.findByEventId(10L)).thenReturn(List.of(ticketType));
+        when(bookingRepository.findByIdForUpdate(30L)).thenReturn(Optional.of(booking));
+        when(ticketTypeRepository.findByEventIdOrderByIdAscForUpdate(10L)).thenReturn(List.of(ticketType));
         when(ticketRepository.existsByBookingItemBookingIdAndStatus(30L, TicketStatus.USED))
                 .thenReturn(true);
 
@@ -128,6 +149,7 @@ class EventCancellationServiceTest {
 
     @Test
     void cancelPublishedEvent_succeedsWhenNoValidTicketsExist() {
+        when(eventRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(publishedEvent));
         when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
         when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
                 .thenReturn(List.of());
@@ -158,16 +180,18 @@ class EventCancellationServiceTest {
         pendingPayment.setBooking(pendingBooking);
         pendingPayment.setStatus(PaymentStatus.PENDING);
 
+        when(eventRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(publishedEvent));
         when(eventRepository.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
         when(ticketRepository.findByEventIdAndStatus(10L, TicketStatus.VALID))
                 .thenReturn(List.of());
         when(bookingRepository.findPendingBookingsByEventId(10L, BookingStatus.PENDING))
                 .thenReturn(List.of(pendingBooking));
+        when(bookingRepository.findByIdForUpdate(31L)).thenReturn(Optional.of(pendingBooking));
         when(bookingItemRepository.findByBookingId(31L))
                 .thenReturn(List.of(pendingItem));
         when(paymentRepository.findByBookingIdAndStatus(31L, PaymentStatus.PENDING))
                 .thenReturn(List.of(pendingPayment));
-        when(ticketTypeRepository.findByEventId(10L)).thenReturn(List.of(ticketType));
+        when(ticketTypeRepository.findByEventIdOrderByIdAscForUpdate(10L)).thenReturn(List.of(ticketType));
 
         Event result = eventCancellationService.cancelPublishedEvent(publishedEvent);
 

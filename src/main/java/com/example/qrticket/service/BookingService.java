@@ -11,6 +11,8 @@ import com.example.qrticket.entity.BookingItem;
 import com.example.qrticket.entity.BookingStatus;
 import com.example.qrticket.entity.Event;
 import com.example.qrticket.entity.EventStatus;
+import com.example.qrticket.entity.Payment;
+import com.example.qrticket.entity.PaymentStatus;
 import com.example.qrticket.entity.Ticket;
 import com.example.qrticket.entity.TicketStatus;
 import com.example.qrticket.entity.TicketType;
@@ -141,6 +143,7 @@ public class BookingService {
                 LocalDateTime now = LocalDateTime.now();
 
                 // 4. Kiểm tra sự kiện, thời gian bán và số lượng vé
+                Long singleEventId = null;
                 for (BookingItemRequest item : request.getItems()) {
                         TicketType ticketType = ticketTypes.get(item.getTicketTypeId());
 
@@ -149,6 +152,13 @@ public class BookingService {
                         if (event == null) {
                                 throw new IllegalArgumentException(
                                                 "Ticket type does not belong to an event");
+                        }
+
+                        if (singleEventId == null) {
+                                singleEventId = event.getId();
+                        } else if (!singleEventId.equals(event.getId())) {
+                                throw new IllegalArgumentException(
+                                                "All tickets in a single booking must belong to the same event");
                         }
 
                         if (event.getStatus() != EventStatus.PUBLISHED) {
@@ -420,8 +430,8 @@ public class BookingService {
                                         "Account is inactive");
                 }
 
-                // 2. Tìm booking
-                Booking booking = bookingRepository.findById(bookingId)
+                // 2. Khóa booking trước để tránh hủy trùng (double-restore) và tránh deadlock đảo thứ tự khóa
+                Booking booking = bookingRepository.findByIdForUpdate(bookingId)
                                 .orElseThrow(() -> new IllegalArgumentException(
                                                 "Booking not found"));
 
@@ -573,7 +583,20 @@ public class BookingService {
                         ticketTypeRepository.save(ticketType);
                 }
 
-                // 12. Cập nhật trạng thái booking
+                // 12. Đánh dấu hoàn tiền nếu đơn đã có giao dịch thanh toán thành công
+                List<Payment> paidPayments = paymentRepository.findByBookingIdAndStatus(
+                                booking.getId(),
+                                PaymentStatus.PAID);
+                if (!paidPayments.isEmpty()) {
+                        for (Payment paidPayment : paidPayments) {
+                                paidPayment.setStatus(PaymentStatus.REFUND_PENDING);
+                                paidPayment.setFailureReason("Booking cancelled by participant (pending refund)");
+                                paidPayment.setUpdatedAt(updatedAt);
+                        }
+                        paymentRepository.saveAll(paidPayments);
+                }
+
+                // 13. Cập nhật trạng thái booking
                 booking.setStatus(BookingStatus.CANCELLED);
                 booking.setUpdatedAt(updatedAt);
 
